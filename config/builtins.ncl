@@ -641,6 +641,13 @@ in
         url = repeat_flag [] "--url",
         next = bool_flag "-:" "--next",
 
+        # Timeouts and retries
+        max_time = arg_flag "-m" "--max-time",
+        connect_timeout = arg_flag [] "--connect-timeout",
+        retry = arg_flag [] "--retry",
+        retry_delay = arg_flag [] "--retry-delay",
+        retry_max_time = arg_flag [] "--retry-max-time",
+
         # Redirect or remap the destination
         location = bool_flag "-L" "--location",
         location_trusted = bool_flag [] "--location-trusted",
