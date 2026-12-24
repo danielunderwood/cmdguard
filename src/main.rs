@@ -36,9 +36,12 @@ use parser::parse_command;
 use paths::detect_paths_for_cwds;
 use policy::{PatternInput, PolicyEngine, PolicyInput, PythonAnalysisInput};
 use resolver::{detect_project_root, resolve_command_with_cwd};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 use test_runner::{load_test_file, print_results, TestRunner};
 use tracing::{debug, error};
 
@@ -86,7 +89,11 @@ fn main() {
             println!("cmdguard {}", env!("CARGO_PKG_VERSION"));
         }
         Some(Commands::Hook { action }) => match action {
-            cli::HookAction::Run { policy_dir, target } => run_hook(policy_dir, target),
+            cli::HookAction::Run {
+                policy_dir,
+                target,
+                with_project,
+            } => run_hook(policy_dir, target, with_project),
             other => hook::run(other),
         },
         Some(Commands::Base { action }) => match action {
@@ -504,7 +511,8 @@ fn get_project_policy_dir(project_root: Option<&PathBuf>) -> Option<PathBuf> {
         .filter(|p| p.exists())
 }
 
-/// Load policies from global directory and optionally from project-local directory
+/// Load the global policies, then the project-local ones if there are any. A
+/// project policy can only tighten what the global policies decide.
 fn load_all_policies(
     engine: &mut PolicyEngine,
     global_dir: &Path,
@@ -512,10 +520,9 @@ fn load_all_policies(
 ) -> Result<(), String> {
     engine.load_policies_with_layout(global_dir)?;
 
-    // Load project-local policies if they exist (they merge with global via shared 'rules' map)
     if let Some(project_policy_dir) = get_project_policy_dir(project_root) {
         debug!(?project_policy_dir, "Loading project-local policies");
-        engine.load_policies_from_dir(&project_policy_dir)?;
+        engine.load_project_policies(&project_policy_dir)?;
     }
 
     Ok(())
@@ -939,17 +946,25 @@ fn print_final_result(
     }
 }
 
-fn run_hook(policy_dir: Option<PathBuf>, target: HookTarget) {
+/// What the hook reports back to the agent.
+enum HookVerdict {
+    Output(HookOutput, HookEvent),
+    /// Already rendered by the child process that evaluated project policies.
+    Rendered(String),
+}
+
+fn run_hook(policy_dir: Option<PathBuf>, target: HookTarget, with_project: bool) {
     let _guard = init_logging();
     let start = Instant::now();
 
-    let result = run_hook_inner(policy_dir, target);
+    let result = run_hook_inner(policy_dir, target, with_project);
 
     let elapsed = start.elapsed();
     debug!(total_ms = elapsed.as_secs_f64() * 1000.0, "Completed");
 
     match result {
-        Ok((output, event)) => {
+        Ok(HookVerdict::Rendered(rendered)) => print!("{}", rendered),
+        Ok(HookVerdict::Output(output, event)) => {
             let rendered = match target {
                 HookTarget::Claude => output.render_claude(),
                 HookTarget::Codex => output.render_codex(event),
@@ -973,6 +988,59 @@ fn run_hook(policy_dir: Option<PathBuf>, target: HookTarget) {
     }
 }
 
+/// How long a project's policies may take. Agents carry on without a verdict
+/// when their hook times out, so this has to end well before that.
+const PROJECT_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// Evaluate the command again with the project's policies, in a child process.
+///
+/// Those policies come from the repository being worked on. They can overflow
+/// the stack, exhaust memory or never finish, even while being parsed, and any
+/// of those would take the global verdict down with them in this process.
+fn evaluate_with_project(
+    input: &str,
+    policy_dir: &Path,
+    target: HookTarget,
+) -> Result<String, String> {
+    let target_name = match target {
+        HookTarget::Claude => "claude",
+        HookTarget::Codex => "codex",
+    };
+    let error = |e: io::Error| format!("Failed to evaluate project policies: {}", e);
+    let mut child = Command::new(std::env::current_exe().map_err(error)?)
+        .args(["hook", "run", "--with-project", "--target", target_name])
+        .arg("--policy-dir")
+        .arg(policy_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(error)?;
+    let mut stdin = child.stdin.take().expect("child stdin is piped");
+    let mut stdout = child.stdout.take().expect("child stdout is piped");
+
+    let input = input.to_string();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        // A child that exits early shows up in its exit status.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        let mut rendered = String::new();
+        let _ = sender.send(stdout.read_to_string(&mut rendered).map(|_| rendered));
+    });
+
+    let Ok(rendered) = receiver.recv_timeout(PROJECT_TIME_LIMIT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Project policies in .cmdguard/ took too long to evaluate".to_string());
+    };
+    match child.wait().map_err(error)?.code() {
+        Some(0) => rendered.map_err(error),
+        // The child has already written the reason to stderr.
+        Some(2) => std::process::exit(2),
+        _ => Err("Project policies in .cmdguard/ crashed the evaluation".to_string()),
+    }
+}
+
 /// Evaluate a compound command using most-restrictive resolution (deny short-circuits).
 fn evaluate_compound(
     parsed: &[parser::ParsedCommand],
@@ -990,7 +1058,8 @@ fn evaluate_compound(
 fn run_hook_inner(
     policy_dir: Option<PathBuf>,
     target: HookTarget,
-) -> Result<(HookOutput, HookEvent), String> {
+    with_project: bool,
+) -> Result<HookVerdict, String> {
     // Read input from stdin
     let mut input_str = String::new();
     io::stdin()
@@ -1014,7 +1083,10 @@ fn run_hook_inner(
 
     // Only handle Bash tool
     if hook_input.tool_name != "Bash" {
-        return Ok((HookOutput::ask_with_reason("Not a Bash command"), event));
+        return Ok(HookVerdict::Output(
+            HookOutput::ask_with_reason("Not a Bash command"),
+            event,
+        ));
     }
 
     let raw_command = &hook_input.tool_input.command;
@@ -1025,7 +1097,7 @@ fn run_hook_inner(
     // Load policy engine and Nickel config
     let policy_dir = get_policy_dir(policy_dir);
 
-    if base_sync::base_is_stale(&policy_dir) {
+    if !with_project && base_sync::base_is_stale(&policy_dir) {
         eprintln!("cmdguard: base policies are out of date — run `cmdguard base sync` to update.");
     }
 
@@ -1060,8 +1132,21 @@ fn run_hook_inner(
 
     // Load policy engine with global and project-local policies
     let mut engine = PolicyEngine::new();
-    load_all_policies(&mut engine, &policy_dir, project_root_detected.as_ref())
+    engine
+        .load_policies_with_layout(&policy_dir)
         .map_err(|e| format!("Failed to load policies: {}", e))?;
+    let project_policy_dir = get_project_policy_dir(project_root_detected.as_ref());
+    if let (true, Some(dir)) = (with_project, &project_policy_dir) {
+        // `evaluate_with_project` enforces the limit too, but the agent may stop
+        // that process first and leave this one running.
+        thread::spawn(|| {
+            thread::sleep(PROJECT_TIME_LIMIT);
+            std::process::exit(1);
+        });
+        engine
+            .load_project_policies(dir)
+            .map_err(|e| format!("Failed to load project policies: {}", e))?;
+    }
 
     // Resolve how a winning defer should be rendered (env > config > default).
     let defer_mode = DeferMode::resolve(nickel_config.defer_mode().as_deref());
@@ -1073,16 +1158,20 @@ fn run_hook_inner(
         project_root_str: &project_root_str,
         project_root_path: project_root_detected.as_deref(),
     };
-    Ok((
-        evaluate_compound(
-            &parse_result.commands,
-            parse_result.has_errors,
-            &context,
-            &mut engine,
-            &command_defs,
-            &mut nickel_config,
-            defer_mode,
-        ),
-        event,
-    ))
+    let output = evaluate_compound(
+        &parse_result.commands,
+        parse_result.has_errors,
+        &context,
+        &mut engine,
+        &command_defs,
+        &mut nickel_config,
+        defer_mode,
+    );
+
+    // Global policies have the last word on a deny. Otherwise let the project's
+    // policies tighten the verdict.
+    if !with_project && project_policy_dir.is_some() && !output.is_deny() {
+        return evaluate_with_project(&input_str, &policy_dir, target).map(HookVerdict::Rendered);
+    }
+    Ok(HookVerdict::Output(output, event))
 }

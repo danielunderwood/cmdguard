@@ -150,6 +150,11 @@ pub enum HookAction {
         /// Agent hook protocol that supplied the payload
         #[arg(long, value_enum, default_value_t = HookTarget::Claude)]
         target: HookTarget,
+
+        /// Evaluate project-local policies too. The hook passes this to a child
+        /// process of its own, which it can stop if they crash or hang.
+        #[arg(long, hide = true)]
+        with_project: bool,
     },
 }
 

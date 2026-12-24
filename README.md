@@ -116,7 +116,7 @@ policies won't warn.
   commands.ncl                   # Optional: custom wrapper extractors and command schemas
 
 .cmdguard/                       # Project-local policies (in any project repo)
-  *.rego                         # Merged with global rules at lower priority
+  *.rego                         # Can tighten your global rules, never loosen them
 ```
 
 ## How It Works
@@ -355,14 +355,14 @@ backstop rather than yielding to a co-hook's `allow`.
 
 ### Priority System
 
-| Source  | Decision | Default Priority |
-|---------|----------|------------------|
-| Global  | deny     | 100              |
-| Project | deny     | 75               |
-| Global  | ask      | 50               |
-| Project | ask      | 40               |
-| Global  | allow    | 25               |
-| Project | allow    | 20               |
+| Decision | Default Priority |
+|----------|------------------|
+| deny     | 100              |
+| ask      | 50               |
+| allow    | 25               |
+| defer    | 10               |
+
+Priorities rank your global rules against each other. A project's rules cannot outrank them: see [Project-Local Rules](#project-local-rules).
 
 ## Policy Input
 
@@ -529,16 +529,19 @@ my-project/
     custom.rego        # Project-specific rules
 ```
 
-Project rules merge with global rules. They have lower default priority (allow=20, ask=40, deny=75) so global deny rules win by default. To override a global deny:
+Project rules come from the repository you are working in, so they can tighten your global rules but not loosen them, whatever priority they set:
+
+- Where a global rule matches, the more restrictive of the two results wins. A project can turn a global `allow` into an `ask` or `deny`, but not a global `ask` or `deny` into an `allow`.
+- Where no global rule matches, the project decides. It can `allow` a command that would otherwise defer to the agent's own permission flow. That includes commands you only removed from an allow-list, for example with `denied_subcommands`, so write a `deny` or `ask` rule for anything a project must not allow.
+- Project policies that fail to load, crash or take more than 10 seconds make the hook ask (on Codex, block), unless your global rules already deny the command.
+
+To loosen a global rule, even for a single project, change your own policies in `~/.config/cmdguard/policies/`. Rules there can check `input.project_root`:
 
 ```rego
-rules["allow_npm_scripts"] := {
-    "decision": "allow",
-    "reason": "NPM scripts allowed in this project",
-    "priority": 101,
-} if {
-    input.binary_name == "npm"
-    input.subcommand == "run"
+rules["allow_push_in_my_project"] := allow_at("push allowed in my-project", 51) if {
+    input.project_root == "/home/me/my-project"
+    input.binary_name == "git"
+    input.subcommand == "push"
 }
 ```
 

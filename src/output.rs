@@ -131,6 +131,10 @@ impl HookOutput {
         out
     }
 
+    pub fn is_deny(&self) -> bool {
+        self.decision == Decision::Deny
+    }
+
     pub fn is_silent(&self) -> bool {
         self.silent
     }

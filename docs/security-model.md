@@ -194,7 +194,7 @@ the Codex sandbox and managed permission configuration for hard constraints.
 | Agent exfiltrates data via curl | Partially | curl triggers ask, but can be bypassed via pipes |
 | Agent modifies shell config | No | Requires file-level permissions |
 | Agent uses eval/subshell tricks | No | Dynamic command generation is opaque |
-| Malicious project `.cmdguard/` rules | Partially | Project rules have lower default priority than global |
+| Malicious project `.cmdguard/` rules | Partially | Project rules cannot loosen a global rule, but can allow commands that no global rule matches, including ones you only removed from an allow-list |
 
 ## Design Decisions
 
