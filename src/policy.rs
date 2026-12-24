@@ -1,3 +1,4 @@
+use crate::command_evaluator::most_restrictive;
 use crate::output::Decision;
 use crate::paths::DetectedPath;
 use crate::python_analyzer;
@@ -126,17 +127,29 @@ pub struct PolicyResult {
 }
 
 pub struct PolicyEngine {
+    /// The user's own (global) policies.
     engine: Engine,
+    /// The global policies plus the project-local ones, when a project has any.
+    /// Kept apart from `engine` because Rego merges every file of a package: a
+    /// project file can outbid a global rule's priority, extend a table or widen
+    /// a helper, and once merged the global verdict cannot be recovered.
+    with_project: Option<Engine>,
 }
 
 impl PolicyEngine {
     pub fn new() -> Self {
         PolicyEngine {
             engine: Engine::new(),
+            with_project: None,
         }
     }
 
+    #[cfg(test)]
     pub fn load_policy_file(&mut self, path: &Path) -> Result<(), String> {
+        Self::add_policy_file(&mut self.engine, path)
+    }
+
+    fn add_policy_file(engine: &mut Engine, path: &Path) -> Result<(), String> {
         let contents = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read policy file {:?}: {}", path, e))?;
 
@@ -145,7 +158,7 @@ impl PolicyEngine {
             .and_then(|n| n.to_str())
             .unwrap_or("policy.rego");
 
-        self.engine
+        engine
             .add_policy(filename.to_string(), contents)
             .map_err(|e| format!("Failed to parse policy {:?}: {}", path, e))?;
 
@@ -153,6 +166,21 @@ impl PolicyEngine {
     }
 
     pub fn load_policies_from_dir(&mut self, dir: &Path) -> Result<(), String> {
+        Self::add_policies_from_dir(&mut self.engine, dir)
+    }
+
+    /// Load a project's `.cmdguard/` policies, after the global ones. They come
+    /// from the repository being worked on, so `evaluate` lets them tighten the
+    /// global verdict but never loosen it. On error, `evaluate` keeps using the
+    /// global policies alone.
+    pub fn load_project_policies(&mut self, dir: &Path) -> Result<(), String> {
+        let mut engine = self.engine.clone();
+        Self::add_policies_from_dir(&mut engine, dir)?;
+        self.with_project = Some(engine);
+        Ok(())
+    }
+
+    fn add_policies_from_dir(engine: &mut Engine, dir: &Path) -> Result<(), String> {
         if !dir.exists() {
             return Err(format!("Policy directory {:?} does not exist", dir));
         }
@@ -166,7 +194,7 @@ impl PolicyEngine {
 
             if path.extension().and_then(|e| e.to_str()) == Some("rego") {
                 debug!("Loading policy file: {:?}", path);
-                self.load_policy_file(&path)?;
+                Self::add_policy_file(engine, &path)?;
             }
         }
 
@@ -216,14 +244,20 @@ impl PolicyEngine {
 
         // Convert serde_json::Value to regorus::Value
         let input_value: regorus::Value = input_json.into();
-        self.engine.set_input(input_value);
+        self.engine.set_input(input_value.clone());
+        let global = Self::eval_result(&mut self.engine);
 
-        // Evaluate and return result
-        self.eval_result()
+        match &mut self.with_project {
+            Some(engine) => {
+                engine.set_input(input_value);
+                restrict(global, Self::eval_result(engine))
+            }
+            None => global,
+        }
     }
 
-    fn eval_result(&mut self) -> PolicyResult {
-        match self.engine.eval_rule("data.cmdguard.result".to_string()) {
+    fn eval_result(engine: &mut Engine) -> PolicyResult {
+        match engine.eval_rule("data.cmdguard.result".to_string()) {
             Ok(value) => {
                 // Try to parse as object with decision, reason, rule, explicit
                 let obj = match value.as_object() {
@@ -298,13 +332,13 @@ impl PolicyEngine {
 
         // Convert serde_json::Value to regorus::Value
         let input_value: regorus::Value = input_json.into();
-        self.engine.set_input(input_value);
+        let engine = self.with_project.as_mut().unwrap_or(&mut self.engine);
+        engine.set_input(input_value);
 
         // Query all rules - try both all_rules (helper) and rules (direct)
-        let query_result = self
-            .engine
+        let query_result = engine
             .eval_rule("data.cmdguard.all_rules".to_string())
-            .or_else(|_| self.engine.eval_rule("data.cmdguard.rules".to_string()));
+            .or_else(|_| engine.eval_rule("data.cmdguard.rules".to_string()));
 
         match query_result {
             Ok(value) => {
@@ -441,6 +475,19 @@ impl PolicyEngine {
     /// Query denied_subcommands table from policy
     pub fn query_denied_subcommands(&mut self) -> Vec<(String, Vec<String>)> {
         self.query_string_set_table("denied_subcommands")
+    }
+}
+
+/// Combine the global verdict with the one that includes the project's rules:
+/// the more restrictive wins, and the global one wins a tie. The project decides
+/// alone only where no global rule matched, so there is nothing to loosen.
+fn restrict(global: PolicyResult, with_project: PolicyResult) -> PolicyResult {
+    let no_global_opinion = global.decision == Decision::Defer && !global.explicit;
+    let winner = most_restrictive(&[global.decision, with_project.decision]);
+    if no_global_opinion || winner != global.decision {
+        with_project
+    } else {
+        global
     }
 }
 
