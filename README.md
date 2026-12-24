@@ -411,10 +411,9 @@ given. A rule that grants a command extra latitude should require the list
 to be empty; the stdlib helper `no_unknown_flags` does exactly that:
 
 ```rego
-rules["allow_sed_in_pipe"] := allow("sed in a pipe (stdin -> stdout)") if {
-    input.binary_name == "sed"
-    input.prev_operator == "|"
-    not input.parsed_flags.in_place
+rules["allow_my_tool"] := allow("my_tool without --output") if {
+    input.binary_name == "my_tool"
+    not input.parsed_flags.output
     no_unknown_flags
 }
 ```

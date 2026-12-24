@@ -605,17 +605,209 @@ tests:
   # pipe allowance does not extend to it.
   - name: "no pipe allowance for sed -f"
     command: "cat file.txt | sed -f evil.sed"
-    expect: defer
+    expect: ask
 
   # An option cmdguard cannot model is an option whose effect it cannot reason
   # about; withhold the allowance rather than guess.
   - name: "no pipe allowance for sed with an unmodelled option"
     command: "cat file.txt | sed --bogus 's/x/y/'"
-    expect: defer
+    expect: ask
 
   # -i.bak is an in-place edit with a backup suffix, not a stdout filter.
   - name: "ask sed -i.bak in a pipe"
     command: "cat file.txt | sed -i.bak 's/x/y/' file.txt"
+    expect: ask
+
+  # ...and sed scripts that only transform text keep the pipe allowance.
+  - name: "allow piped sed with several commands"
+    command: "cat f | sed 's/^ *//; s/x/y/g;p'"
+    expect: allow
+
+  - name: "allow piped sed with several expressions"
+    command: "cat f | sed -n -e 's/a/b/p' --expression='/x/d' --expression '$p'"
+    expect: allow
+
+  - name: "allow piped sed with a combined -ne"
+    command: "cat f | sed -ne 's/a/b/p'"
+    expect: allow
+
+  - name: "allow piped sed with custom delimiters"
+    command: "cat f | sed 's|/usr|/opt|;s#a#b#g;s,x,y,;s:p:q:;s@m@n@'"
+    expect: allow
+
+  - name: "allow piped sed with addresses"
+    command: "cat f | sed -n '1,/^end/p;/a/,$p;$!d;2~3p;/x/I,+2p'"
+    expect: allow
+
+  - name: "allow piped sed with an unquoted line range"
+    command: "cat f | sed -n 1,40p"
+    expect: allow
+
+  - name: "allow piped sed in double quotes without expansions"
+    command: "cat f | sed \"s/a\\.b *$/c/\""
+    expect: allow
+
+  - name: "allow piped sed stripping escapes"
+    command: "cat f | sed 's/\\x1b\\[[0-9;]*m//g;s/<[^>]*>//;s/[A-Za-z+\\/]*=/x/'"
+    expect: allow
+
+  - name: "allow piped sed join-lines idiom"
+    command: "cat f | sed ':a;N;$!ba;s/\\n/ /g'"
+    expect: allow
+
+  - name: "allow piped sed where w, e and r are only text"
+    command: "cat f | sed 's/w file/e cmd/;/r x/d;y/wer/abc/'"
+    expect: allow
+
+  # `w`, `W` and the `s///w` flag write files; `e` and `s///e` run commands;
+  # `r` and `R` read files. None of them is a stdout-only transform.
+  - name: "ask piped sed w command"
+    command: "cat f | sed 'w out'"
+    expect: ask
+    reason_contains: "sed script"
+
+  - name: "ask piped sed w with an address"
+    command: "cat f | sed -n '/x/w out'"
+    expect: ask
+
+  - name: "ask piped sed w after a harmless command"
+    command: "cat f | sed 's/a/b/;w out'"
+    expect: ask
+
+  - name: "ask piped sed W command"
+    command: "cat f | sed '1W out'"
+    expect: ask
+
+  - name: "ask piped sed s///w flag"
+    command: "cat f | sed 's/a/b/w out'"
+    expect: ask
+
+  - name: "ask piped sed s///gw flag"
+    command: "cat f | sed 's/a/b/gw out'"
+    expect: ask
+
+  - name: "ask piped sed s///w with a custom delimiter"
+    command: "cat f | sed 's|a|b|w out'"
+    expect: ask
+
+  - name: "ask piped sed s///w with a letter as the delimiter"
+    command: "cat f | sed 'sxaxbxw out'"
+    expect: ask
+
+  - name: "ask piped sed s///w after an escaped delimiter"
+    command: "cat f | sed 's/a\\/b/c/w out'"
+    expect: ask
+
+  - name: "ask piped sed e command"
+    command: "cat f | sed '1e id'"
+    expect: ask
+
+  - name: "ask piped sed bare e command"
+    command: "cat f | sed e"
+    expect: ask
+
+  - name: "ask piped sed s///e flag"
+    command: "cat f | sed 's/a/b/e'"
+    expect: ask
+
+  - name: "ask piped sed s///e among other flags"
+    command: "cat f | sed 's/a/b/2ge'"
+    expect: ask
+
+  - name: "ask piped sed r command"
+    command: "cat f | sed 'r other'"
+    expect: ask
+
+  - name: "ask piped sed R command"
+    command: "cat f | sed 'R other'"
+    expect: ask
+
+  - name: "ask piped sed w in -e"
+    command: "cat f | sed -e p -e 'w out'"
+    expect: ask
+
+  - name: "ask piped sed w in attached -e"
+    command: "cat f | sed -e'w out'"
+    expect: ask
+
+  - name: "ask piped sed w in combined -ne"
+    command: "cat f | sed -ne 'w out'"
+    expect: ask
+
+  - name: "ask piped sed w in --expression="
+    command: "cat f | sed --expression='w out'"
+    expect: ask
+
+  - name: "ask piped sed w in --expression with a separate value"
+    command: "cat f | sed --expression 'w out'"
+    expect: ask
+
+  - name: "ask piped sed w in an abbreviated --expression"
+    command: "cat f | sed --expr='w out'"
+    expect: ask
+
+  - name: "ask piped sed w split across -e fragments"
+    command: "cat f | sed -e 'a\\' -e 'x' -e 'w out'"
+    expect: ask
+
+  - name: "ask piped sed w inside braces"
+    command: "cat f | sed '/x/{s/a/b/;w out\n}'"
+    expect: ask
+
+  - name: "ask piped sed w on its own line"
+    command: "cat f | sed 'p\nw out'"
+    expect: ask
+
+  # sed does not end a regex at a delimiter inside brackets, so misjudging where
+  # a bracket expression closes would hide the command that follows it.
+  - name: "ask piped sed with a delimiter inside brackets"
+    command: "cat f | sed 's/[/]/;s/w f/x/'"
+    expect: ask
+
+  - name: "ask piped sed e hidden by a character class"
+    command: "cat f | sed '/[[:alpha:]/s/]/e id;#/'"
+    expect: ask
+
+  - name: "ask piped sed s///w hidden by a leading bracket"
+    command: "cat f | sed 's#[]#]#;s#w out#b#'"
+    expect: ask
+
+  - name: "ask piped sed s///w hidden by a negated leading bracket"
+    command: "cat f | sed 's#[^]#]#;s#w out#b#'"
+    expect: ask
+
+  - name: "ask piped sed s///w hidden by a backslash in brackets"
+    command: "cat f | sed 's#[\\]x[]#]#;s#w out#b#'"
+    expect: ask
+
+  - name: "allow piped sed with character classes"
+    command: "cat f | sed -E 's/^[[:space:]]+//;s/[^[:alnum:]_-]/_/g'"
+    expect: allow
+
+  # The shell rewrites these before sed sees them, so the text checked here is
+  # not the script that runs.
+  - name: "ask piped sed with a variable in the script"
+    command: "cat f | sed \"s/a/$X/\""
+    expect: ask
+
+  - name: "ask piped sed with an unquoted variable"
+    command: "cat f | sed $SCRIPT"
+    expect: ask
+
+  - name: "ask piped sed with a command substitution"
+    command: "cat f | sed \"s/a/$(cat s)/\""
+    expect: ask
+
+  - name: "ask piped sed with backticks"
+    command: "cat f | sed \"s/a/`cat s`/\""
+    expect: ask
+
+  - name: "ask piped sed with an unquoted brace expansion"
+    command: "cat f | sed s/1/{2/\\;s/3,}/e\\;#/"
+    expect: ask
+
+  - name: "ask piped sed with a script glued from two words"
+    command: "cat f | sed 's/a/b/'w\\ out"
     expect: ask
 
   # ...but still defer if it's the first command (no pipe in)
