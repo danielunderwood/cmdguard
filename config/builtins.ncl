@@ -212,16 +212,15 @@ in
       positional = [{ name = "paths", type = "path", variadic = true, optional = true }],
     },
 
-    # sed's options are modelled in full: `allow_sed_in_pipe` only grants the
-    # stdin -> stdout allowance when every option matched a definition, so an
-    # undeclared option costs sed its allowance rather than passing unnoticed.
-    # A flag definition holds one long form, so aliases (--silent) are separate
-    # entries.
+    # sed's options are modelled in full, so a rule can rely on `parsed_flags`.
+    # `allow_sed_in_pipe` does not: it uses `input.sed_analysis`, which checks the
+    # options and scripts itself. A flag definition holds one long form, so
+    # aliases (--silent) are separate entries.
     sed = {
       flags = {
         # GNU sed accepts --in-place[=SUFFIX]. Leaving the long form undeclared
         # meant `sed --in-place=.bak f` set no in_place flag, so ask_sed_inplace
-        # never fired and allow_sed_in_pipe treated it as stdout-only.
+        # never fired.
         in_place = { type = "with_optional_arg", short = ["-i"], long = "--in-place" },
         expression = repeat_flag "-e" "--expression",
         # A script file can contain `w` (write a file) and `e` (run a command).

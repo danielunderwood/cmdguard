@@ -17,6 +17,7 @@ mod policy;
 mod python_analyzer;
 mod query;
 mod resolver;
+mod sed_analyzer;
 mod test_runner;
 mod tokenizer;
 mod urls;
@@ -814,6 +815,7 @@ fn print_command_evaluation(
 
     // Check for python -c and analyze inline code
     let python_analysis = analyze_python_if_applicable(&resolved.binary_name, &extracted.command);
+    let sed_analysis = sed_analyzer::analyze_if_sed(&resolved.binary_name, &cmd.text);
 
     let policy_input = PolicyInput {
         tool: "Bash".to_string(),
@@ -844,6 +846,7 @@ fn print_command_evaluation(
         subcommand: parsed_cmd.subcommand,
         unknown_flags: parsed_cmd.unknown_flags,
         python_analysis,
+        sed_analysis,
     };
 
     // Show Rego input if requested

@@ -439,6 +439,13 @@ Binaries are classified by location:
 | `project` | Under `$PROJECT_ROOT` |
 | `unknown` | Resolution failed or not in any known zone |
 
+### sed Analysis
+
+For `sed`, `input.sed_analysis.is_stdout_only` is true when cmdguard recognises
+every option and script on the command line as only transforming stdin to
+stdout. Otherwise `input.sed_analysis.concern` says what it found, such as
+`` `w` writes to a file ``. Anything it does not recognise counts as a concern.
+
 ### Parsed Flags
 
 Instead of fragile string matching, use structured flag access:

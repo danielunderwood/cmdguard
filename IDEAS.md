@@ -127,3 +127,16 @@ Things that popped into my head, but aren't yet implemented.
     Rhai: Rust-only community, smaller ecosystem.
   - The TOML simple mode (above) is the better path to accessibility
     without an engine rewrite.
+
+- awk analysis (`input.awk_analysis`, like `input.sed_analysis`)
+  - No rule covers awk today, so it defers.
+  - It would have to catch `system()`, `print`/`printf` to a file (`>`, `>>`)
+    or a command (`|`, gawk's `|&`), `getline` from a file or command, `-f`
+    and gawk's other ways to load code (`-i`, including `-i inplace`, `-l`,
+    `-E`, `@include`, `@load`), indirect calls (`@f()`), and file operands.
+  - Unlike sed, awk has a real expression grammar (regex or division, `>` as
+    comparison or redirection), so a parser generator fits better than a
+    hand-written scanner. tree-sitter-awk (Beaglefoot, MIT) is a candidate, but
+    it is not on crates.io and its Rust binding needs tree-sitter 0.20, so the
+    generated C would have to be vendored. Allow only listed node types, and
+    ask on any parse error.

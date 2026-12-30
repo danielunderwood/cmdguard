@@ -116,6 +116,9 @@ pub struct PolicyInput {
     /// Python code analysis (for python -c commands)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_analysis: Option<PythonAnalysisInput>,
+    /// What a sed command line does (for sed commands)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sed_analysis: Option<crate::sed_analyzer::SedAnalysis>,
 }
 
 pub struct PolicyResult {
@@ -479,6 +482,7 @@ mod tests {
             subcommand: None,
             unknown_flags: vec![],
             python_analysis: None,
+            sed_analysis: None,
         }
     }
 
