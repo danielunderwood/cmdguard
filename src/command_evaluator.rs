@@ -14,6 +14,7 @@ use crate::paths::detect_paths_for_cwds;
 use crate::policy::{PatternInput, PolicyEngine, PolicyInput, PolicyResult, PythonAnalysisInput};
 use crate::python_analyzer;
 use crate::resolver::resolve_command_with_cwd;
+use crate::sed_analyzer;
 use crate::tokenizer;
 use std::path::{Path, PathBuf};
 use tracing::debug;
@@ -171,6 +172,7 @@ impl<'a> CommandEvaluator<'a> {
         // Check for python -c and analyze inline code
         let python_analysis =
             self.analyze_python_if_applicable(&resolved.binary_name, &extracted.command);
+        let sed_analysis = sed_analyzer::analyze_if_sed(&resolved.binary_name, &cmd.text);
 
         // Build policy input
         let policy_input = PolicyInput {
@@ -202,6 +204,7 @@ impl<'a> CommandEvaluator<'a> {
             subcommand: parsed_cmd.subcommand,
             unknown_flags: parsed_cmd.unknown_flags,
             python_analysis,
+            sed_analysis,
         };
 
         // Evaluate

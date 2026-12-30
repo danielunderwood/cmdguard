@@ -8,19 +8,20 @@ rules["ask_sed_inplace"] := ask("sed -i modifies files in place") if {
 	input.parsed_flags.in_place
 }
 
-# Allow sed when its stdin is a pipe and it isn't editing files in place.
-# `cat foo | sed 's/x/y/'` only writes to stdout, so the substitution is
-# harmless from the gate's perspective. GNU sed can still execute commands
-# via the `e` script flag, so we keep ask_sed_inplace as the in-place
-# guard and rely on this rule only for the read-then-transform pattern.
-#
-# The allowance is only as good as cmdguard's model of the command line: it
-# needs every option accounted for (an unmodelled one could be -i spelled a way
-# we don't know) and no -f, whose script file can carry `w` and `e` commands.
+# A sed script can write files (`w`, `W`, `s///w`), run commands (`e`, `s///e`)
+# and read other files (`r`, `R`), so being fed by a pipe does not make sed
+# harmless. `input.sed_analysis` reports whether cmdguard recognised every option
+# and script as only transforming stdin to stdout. Anything else asks.
 rules["allow_sed_in_pipe"] := allow("sed in a pipe (stdin -> stdout)") if {
 	input.binary_name == "sed"
 	input.prev_operator == "|"
+	input.sed_analysis.is_stdout_only
+}
+
+rules["ask_sed_in_pipe"] := ask(sprintf("sed script not recognised as stdout-only: %s", [concern])) if {
+	input.binary_name == "sed"
+	input.prev_operator == "|"
 	not input.parsed_flags.in_place
-	not input.parsed_flags.file
-	no_unknown_flags
+	not input.sed_analysis.is_stdout_only
+	concern := object.get(input, ["sed_analysis", "concern"], "not analysed")
 }

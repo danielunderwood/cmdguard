@@ -411,10 +411,9 @@ given. A rule that grants a command extra latitude should require the list
 to be empty; the stdlib helper `no_unknown_flags` does exactly that:
 
 ```rego
-rules["allow_sed_in_pipe"] := allow("sed in a pipe (stdin -> stdout)") if {
-    input.binary_name == "sed"
-    input.prev_operator == "|"
-    not input.parsed_flags.in_place
+rules["allow_my_tool"] := allow("my_tool without --output") if {
+    input.binary_name == "my_tool"
+    not input.parsed_flags.output
     no_unknown_flags
 }
 ```
@@ -439,6 +438,13 @@ Binaries are classified by location:
 | `user` | `~/.local/bin`, `~/.cargo/bin`, `~/bin` |
 | `project` | Under `$PROJECT_ROOT` |
 | `unknown` | Resolution failed or not in any known zone |
+
+### sed Analysis
+
+For `sed`, `input.sed_analysis.is_stdout_only` is true when cmdguard recognises
+every option and script on the command line as only transforming stdin to
+stdout. Otherwise `input.sed_analysis.concern` says what it found, such as
+`` `w` writes to a file ``. Anything it does not recognise counts as a concern.
 
 ### Parsed Flags
 
